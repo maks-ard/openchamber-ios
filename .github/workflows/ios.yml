@@ -1,22 +1,12 @@
 name: Build OpenChamber for iPhone
 on:
-  schedule:
-    - cron: '23 6 * * *'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Stable upstream tag (empty = latest release)'
-        type: string
-        default: ''
-      force:
-        description: 'Rebuild an already published version'
-        type: boolean
-        default: false
+  push:
+    branches: ['build-only/ios-2.11.1-20261220']
 
 permissions:
   contents: read
 concurrency:
-  group: ios-release
+  group: ios-build-only-2-11-1
   cancel-in-progress: false
 
 jobs:
@@ -40,8 +30,8 @@ jobs:
         run: node scripts/check-release.mjs
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_TAG: ${{ inputs.tag }}
-          FORCE_BUILD: ${{ inputs.force }}
+          REQUESTED_TAG: 'v2.11.1'
+          FORCE_BUILD: 'true'
 
   build:
     needs: check
@@ -55,9 +45,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: openchamber/openchamber
-          ref: ${{ needs.check.outputs.sha }}
+          ref: bb5c782e42f42449daf458f0217c661e4083684f
           path: upstream
           persist-credentials: false
+      - name: Verify the exact stable source
+        run: test "$(git -C upstream rev-parse HEAD)" = "$RESOLVED_SHA"
+        env:
+          RESOLVED_SHA: ${{ needs.check.outputs.sha }}
       - name: Read upstream toolchain version
         id: tools
         run: echo "bun=$(node -p 'require("./upstream/package.json").packageManager.split("@")[1]')" >> "$GITHUB_OUTPUT"
@@ -92,43 +86,3 @@ jobs:
           name: build-diagnostics
           path: dist/*.log
           retention-days: 3
-
-  publish:
-    needs: [check, build]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: unsigned-ipa
-          path: dist
-      - name: Verify and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.check.outputs.tag }}
-          UPSTREAM_SHA: ${{ needs.check.outputs.sha }}
-          IPA_FILENAME: ${{ needs.check.outputs.filename }}
-        run: |
-          set -euo pipefail
-          cd dist
-          sha256sum --check SHA256SUMS
-          cat > release-notes.md <<EOF
-          Unofficial unsigned OpenChamber build for iPhone. Re-sign locally with AltStore.
-
-          Upstream: https://github.com/openchamber/openchamber/releases/tag/$RELEASE_TAG
-          Source commit: $UPSTREAM_SHA
-
-          Widgets and the notification service extension are excluded for free-account sideloading.
-          APNs push notifications require the original developer's signing capabilities and are unavailable in this build.
-          Apple credentials and signing certificates are not used by this workflow.
-          EOF
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" --draft=true
-          else
-            gh release create "$RELEASE_TAG" --draft --title "OpenChamber $RELEASE_TAG (unsigned iOS)" --notes-file release-notes.md
-          fi
-          gh release upload "$RELEASE_TAG" "$IPA_FILENAME" SHA256SUMS build-info.json UPSTREAM-LICENSE.txt --clobber
-          gh release edit "$RELEASE_TAG" --draft=false --notes-file release-notes.md --latest
